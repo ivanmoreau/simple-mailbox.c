@@ -3,6 +3,8 @@
   "storage_path": "./inbox",
   "listen_host": "0.0.0.0",
   "listen_port": 2525,
+  "http_listen_host": "127.0.0.1",
+  "http_listen_port": 8080,
   "tls_certificate_path": "resources/test-cert.der",
   "tls_private_key_path": "resources/test-key.der"
 }

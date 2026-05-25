@@ -7,6 +7,8 @@ typedef struct {
     const char* storage_path;
     const char* listen_host;
     unsigned short listen_port;
+    const char* http_listen_host;
+    unsigned short http_listen_port;
     const char* tls_certificate_path;
     const char* tls_private_key_path;
 } sm_configuration;

@@ -12,14 +12,8 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/types.h>
-#include <time.h>
 #include <unistd.h>
-
-#ifndef PATH_MAX
-#define PATH_MAX 4096
-#endif
 
 #define SM_SMTP_LINE_MAX 8192
 #define SM_SMTP_RECIPIENT_MAX 64
@@ -254,41 +248,10 @@ static bool starts_with_case(const char* value, const char* prefix)
     return strncasecmp(value, prefix, strlen(prefix)) == 0;
 }
 
-static bool is_safe_mailbox_char(char c)
-{
-    unsigned char u = (unsigned char)c;
-    return isalnum(u) || c == '.' || c == '_' || c == '-';
-}
-
-static bool copy_lower_safe(char* dst, size_t dst_size, const char* src, size_t src_size)
-{
-    size_t i;
-
-    if (src_size == 0 || src_size >= dst_size) {
-        return false;
-    }
-
-    for (i = 0; i < src_size; i++) {
-        if (!is_safe_mailbox_char(src[i])) {
-            return false;
-        }
-        dst[i] = (char)tolower((unsigned char)src[i]);
-    }
-    dst[i] = '\0';
-
-    return true;
-}
-
 static bool parse_recipient_command(const sm_configuration* configuration, char* command, sm_mailbox_direction* out)
 {
     char* address;
     char* address_end;
-    char* at;
-    char* plus;
-    char* domain_end;
-    size_t domain_len;
-    size_t local_len;
-    size_t sublocal_len;
 
     memset(out, 0, sizeof(*out));
 
@@ -313,44 +276,7 @@ static bool parse_recipient_command(const sm_configuration* configuration, char*
         *address_end = '\0';
     }
 
-    at = strrchr(address, '@');
-    if (!at || at == address) {
-        return false;
-    }
-
-    domain_end = at + 1;
-    while (*domain_end && !isspace((unsigned char)*domain_end)) {
-        domain_end++;
-    }
-    domain_len = (size_t)(domain_end - (at + 1));
-    if (domain_len != strlen(configuration->base_domain) ||
-        strncasecmp(at + 1, configuration->base_domain, domain_len) != 0) {
-        return false;
-    }
-
-    plus = memchr(address, '+', (size_t)(at - address));
-    if (plus) {
-        local_len = (size_t)(plus - address);
-        sublocal_len = (size_t)(at - plus - 1);
-    } else {
-        local_len = (size_t)(at - address);
-        sublocal_len = 0;
-    }
-
-    if (!copy_lower_safe(out->local, sizeof(out->local), address, local_len)) {
-        return false;
-    }
-
-    out->has_sublocal = false;
-    out->sublocal[0] = '\0';
-    if (plus) {
-        if (!copy_lower_safe(out->sublocal, sizeof(out->sublocal), plus + 1, sublocal_len)) {
-            return false;
-        }
-        out->has_sublocal = true;
-    }
-
-    return true;
+    return sm_mailbox_parse_address(configuration, address, out);
 }
 
 bool sm_smtp_parse_recipient(
@@ -365,94 +291,6 @@ bool sm_smtp_parse_recipient(
     }
 
     return parse_recipient_command(configuration, command, out);
-}
-
-static bool mkdir_recursive(const char* path)
-{
-    char tmp[PATH_MAX];
-    size_t len;
-
-    len = strlen(path);
-    if (len == 0 || len >= sizeof(tmp)) {
-        return false;
-    }
-
-    memcpy(tmp, path, len + 1);
-    for (char* p = tmp + 1; *p; p++) {
-        if (*p == '/') {
-            *p = '\0';
-            if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
-                return false;
-            }
-            *p = '/';
-        }
-    }
-
-    if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
-        return false;
-    }
-
-    return true;
-}
-
-static bool build_mailbox_dir(
-    const sm_configuration* configuration,
-    const sm_mailbox_direction* direction,
-    char* out,
-    size_t out_size)
-{
-    int written;
-
-    if (direction->has_sublocal) {
-        written = snprintf(out, out_size, "%s/%s/%s",
-            configuration->storage_path, direction->local, direction->sublocal);
-    } else {
-        written = snprintf(out, out_size, "%s/%s", configuration->storage_path, direction->local);
-    }
-
-    return written > 0 && (size_t)written < out_size;
-}
-
-static bool save_message(
-    sm_smtp_session* session,
-    const sm_mailbox_direction* direction,
-    const char* data,
-    size_t size,
-    size_t index)
-{
-    char dir[PATH_MAX];
-    char path[PATH_MAX];
-    FILE* file;
-    struct timespec ts;
-    int written;
-
-    if (!build_mailbox_dir(&session->ctx->configuration, direction, dir, sizeof(dir))) {
-        return false;
-    }
-    if (!mkdir_recursive(dir)) {
-        return false;
-    }
-
-    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
-        return false;
-    }
-
-    written = snprintf(path, sizeof(path), "%s/%lld.%09ld.%ld.%zu.eml",
-        dir, (long long)ts.tv_sec, ts.tv_nsec, (long)getpid(), index);
-    if (written <= 0 || (size_t)written >= sizeof(path)) {
-        return false;
-    }
-
-    file = fopen(path, "wb");
-    if (!file) {
-        return false;
-    }
-    if (fwrite(data, 1, size, file) != size) {
-        fclose(file);
-        return false;
-    }
-
-    return fclose(file) == 0;
 }
 
 static int receive_data(sm_smtp_session* session)
@@ -510,7 +348,8 @@ static int receive_data(sm_smtp_session* session)
     }
 
     for (size_t i = 0; i < session->recipient_count; i++) {
-        if (!save_message(session, &session->recipients[i], message, used, i)) {
+        if (!sm_mailbox_save_message(
+                &session->ctx->configuration, &session->recipients[i], message, used, i)) {
             sm_free(session->ctx->arena, message);
             return send_line(session, "451 Could not save message");
         }

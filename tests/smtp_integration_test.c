@@ -28,6 +28,7 @@ typedef struct {
     char config[PATH_MAX];
     char log[PATH_MAX];
     unsigned short port;
+    unsigned short http_port;
     pid_t pid;
 } smtp_fixture;
 
@@ -138,6 +139,7 @@ static void fixture_start(smtp_fixture* fixture)
     path_join(fixture->config, sizeof(fixture->config), fixture->root, "config.json");
     path_join(fixture->log, sizeof(fixture->log), fixture->root, "server.log");
     fixture->port = get_free_port();
+    fixture->http_port = get_free_port();
 
     write_text_file(fixture->config,
         "{\n"
@@ -145,11 +147,14 @@ static void fixture_start(smtp_fixture* fixture)
         "  \"storage_path\": \"%s\",\n"
         "  \"listen_host\": \"127.0.0.1\",\n"
         "  \"listen_port\": %u,\n"
+        "  \"http_listen_host\": \"127.0.0.1\",\n"
+        "  \"http_listen_port\": %u,\n"
         "  \"tls_certificate_path\": \"resources/test-cert.der\",\n"
         "  \"tls_private_key_path\": \"resources/test-key.der\"\n"
         "}\n",
         fixture->mailbox,
-        fixture->port);
+        fixture->port,
+        fixture->http_port);
 
     fixture->pid = fork();
     if (fixture->pid < 0) {
@@ -169,6 +174,7 @@ static void fixture_start(smtp_fixture* fixture)
     }
 
     wait_for_server(fixture->port);
+    wait_for_server(fixture->http_port);
 }
 
 static void remove_tree(const char* path)
@@ -285,6 +291,37 @@ static int curl_send(
     return run_process(argv);
 }
 
+static int curl_http(
+    smtp_fixture* fixture,
+    const char* method,
+    const char* path,
+    const char* output_name)
+{
+    char url[512];
+    char output_path[PATH_MAX];
+    char* argv[32];
+    size_t argc = 0;
+
+    snprintf(url, sizeof(url), "http://127.0.0.1:%u%s", fixture->http_port, path);
+    path_join(output_path, sizeof(output_path), fixture->root, output_name);
+
+    argv[argc++] = "curl";
+    argv[argc++] = "--silent";
+    argv[argc++] = "--show-error";
+    argv[argc++] = "--fail-with-body";
+    argv[argc++] = "--max-time";
+    argv[argc++] = "10";
+    argv[argc++] = "--request";
+    argv[argc++] = (char*)method;
+    argv[argc++] = "--output";
+    argv[argc++] = output_path;
+    argv[argc++] = "--url";
+    argv[argc++] = url;
+    argv[argc++] = NULL;
+
+    return run_process(argv);
+}
+
 static bool ends_with(const char* value, const char* suffix)
 {
     size_t value_len = strlen(value);
@@ -381,6 +418,47 @@ static bool file_contains(const char* path, const char* needle)
     return found;
 }
 
+static bool read_fixture_file(smtp_fixture* fixture, const char* name, char* out, size_t out_size)
+{
+    char path[PATH_MAX];
+    FILE* file;
+    size_t got;
+
+    path_join(path, sizeof(path), fixture->root, name);
+    file = fopen(path, "rb");
+    if (!file) {
+        return false;
+    }
+    got = fread(out, 1, out_size - 1, file);
+    out[got] = '\0';
+    fclose(file);
+    return true;
+}
+
+static bool first_json_id(const char* json, char* out, size_t out_size)
+{
+    const char* key = strstr(json, "\"id\":\"");
+    const char* start;
+    const char* end;
+    size_t len;
+
+    if (!key) {
+        return false;
+    }
+    start = key + strlen("\"id\":\"");
+    end = strchr(start, '"');
+    if (!end) {
+        return false;
+    }
+    len = (size_t)(end - start);
+    if (len == 0 || len >= out_size) {
+        return false;
+    }
+    memcpy(out, start, len);
+    out[len] = '\0';
+    return true;
+}
+
 static void expect_mailbox_message(
     test_context* ctx,
     smtp_fixture* fixture,
@@ -466,5 +544,60 @@ test("mails for domains others than base_domain are dropped", {
     expect_to(curl_send(&fixture, "foreign.eml", "Foreign Message", "foreign body", recipients, 1, false) != 0,
         "curl should fail when RCPT domain is rejected");
     expect(count_eml_files(fixture.mailbox), 0u, "foreign-domain mail should not create files");
+    fixture_stop(&fixture);
+})
+
+test("http lists, reads, marks, waits, and deletes messages", {
+    smtp_fixture fixture;
+    const char* recipients[] = { "Api+Box@Example.com" };
+    char body[8192];
+    char id[256];
+    char path[512];
+
+    fixture_start(&fixture);
+    expect(curl_send(&fixture, "api.eml", "API Message", "api body", recipients, 1, false),
+        0,
+        "curl should deliver message for HTTP API");
+
+    expect(curl_http(&fixture, "GET", "/help", "help.txt"), 0, "help endpoint");
+    expect_to(read_fixture_file(&fixture, "help.txt", body, sizeof(body)), "help response should be readable");
+    expect_to(strstr(body, "GET /inbox/<email>/wait") != NULL, "help should document wait endpoint");
+
+    expect(curl_http(&fixture, "GET", "/inbox/Api+Box@Example.com/unread?limit=1", "unread.json"),
+        0,
+        "unread list endpoint");
+    expect_to(read_fixture_file(&fixture, "unread.json", body, sizeof(body)), "unread response should be readable");
+    expect_to(first_json_id(body, id, sizeof(id)), "unread list should expose a message id");
+
+    snprintf(path, sizeof(path), "/inbox/api+box@example.com/%s", id);
+    expect(curl_http(&fixture, "GET", path, "message.eml"), 0, "message get endpoint");
+    expect_to(read_fixture_file(&fixture, "message.eml", body, sizeof(body)), "message response should be readable");
+    expect_to(strstr(body, "api body") != NULL, "message body should be returned");
+
+    snprintf(path, sizeof(path), "/inbox/api+box@example.com/%s/read", id);
+    expect(curl_http(&fixture, "PUT", path, "read.txt"), 0, "read endpoint");
+    expect(curl_http(&fixture, "GET", "/inbox/api+box@example.com/unread?limit=1", "empty-unread.json"),
+        0,
+        "unread list after read");
+    expect_to(read_fixture_file(&fixture, "empty-unread.json", body, sizeof(body)), "empty unread response");
+    expect_to(strcmp(body, "[]\n") == 0, "read message should leave unread list");
+
+    snprintf(path, sizeof(path), "/inbox/api+box@example.com/%s/unread", id);
+    expect(curl_http(&fixture, "PUT", path, "unread.txt"), 0, "unread endpoint");
+    expect(curl_http(&fixture, "GET", "/inbox/api+box@example.com/wait?timeout=1", "wait.eml"),
+        0,
+        "wait endpoint should return unread message");
+    expect_to(read_fixture_file(&fixture, "wait.eml", body, sizeof(body)), "wait response should be readable");
+    expect_to(strstr(body, "api body") != NULL, "wait should return message body");
+    expect(curl_http(&fixture, "GET", "/inbox/api+box@example.com/unread?limit=1", "wait-empty.json"),
+        0,
+        "wait marks message read");
+    expect_to(read_fixture_file(&fixture, "wait-empty.json", body, sizeof(body)), "wait empty response");
+    expect_to(strcmp(body, "[]\n") == 0, "wait should mark message read");
+
+    snprintf(path, sizeof(path), "/inbox/api+box@example.com/%s", id);
+    expect(curl_http(&fixture, "DELETE", path, "delete.txt"), 0, "delete endpoint");
+    expect_to(curl_http(&fixture, "GET", path, "deleted.txt") != 0, "deleted message should be gone");
+
     fixture_stop(&fixture);
 })

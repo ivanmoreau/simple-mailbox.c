@@ -88,6 +88,8 @@ void sm_configuration_defaults(sm_configuration* configuration)
     configuration->storage_path = "./inbox";
     configuration->listen_host = "0.0.0.0";
     configuration->listen_port = 2525;
+    configuration->http_listen_host = "127.0.0.1";
+    configuration->http_listen_port = 8080;
     configuration->tls_certificate_path = NULL;
     configuration->tls_private_key_path = NULL;
 }
@@ -179,6 +181,20 @@ bool sm_configuration_load(sm_context* ctx, const char* path, sm_configuration* 
 
     if (!optional_port(object, "listen_port", &configuration->listen_port)) {
         fprintf(stderr, "%s: listen_port must be an integer from 1 to 65535\n", path);
+        return false;
+    }
+
+    string = optional_json_string(object, "http_listen_host");
+    if (string) {
+        value = copy_json_string(ctx, string);
+        if (!value) {
+            return false;
+        }
+        configuration->http_listen_host = value;
+    }
+
+    if (!optional_port(object, "http_listen_port", &configuration->http_listen_port)) {
+        fprintf(stderr, "%s: http_listen_port must be an integer from 1 to 65535\n", path);
         return false;
     }
 

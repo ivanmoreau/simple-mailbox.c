@@ -12,7 +12,7 @@ LDFLAGS         :=
 SUFFIX          := $(if $(TARGET),-$(TARGET),)
 BIN             := simple-mailbox$(SUFFIX)
 TEST_BIN        := tests/test_runner$(SUFFIX)
-SRCS            := simple-mailbox.c src/arena.c src/configuration.c src/smtp.c
+SRCS            := simple-mailbox.c src/arena.c src/configuration.c src/mailbox.c src/smtp.c src/http.c
 OBJS            := $(SRCS:%.c=%$(SUFFIX).o)
 
 BEARSSL_DIR     := vendor/bearssl
@@ -37,8 +37,8 @@ $(BEARSSL_LIB):
 test: $(BIN) $(TEST_BIN)
 	./$(TEST_BIN)
 
-$(TEST_BIN): tests/all_tests.c tests/configuration_test.c tests/smtp_test.c tests/smtp_integration_test.c tests/framework.h src/smtp.c src/smtp.h src/configuration.c src/configuration.h src/context.h src/arena.c src/arena.h $(BEARSSL_LIB)
-	$(CC) $(CFLAGS) -o $@ tests/all_tests.c src/smtp.c src/configuration.c src/arena.c $(BEARSSL_LIB)
+$(TEST_BIN): tests/all_tests.c tests/configuration_test.c tests/smtp_test.c tests/smtp_integration_test.c tests/framework.h src/smtp.c src/smtp.h src/mailbox.c src/mailbox.h src/configuration.c src/configuration.h src/context.h src/arena.c src/arena.h $(BEARSSL_LIB)
+	$(CC) $(CFLAGS) -o $@ tests/all_tests.c src/smtp.c src/mailbox.c src/configuration.c src/arena.c $(BEARSSL_LIB)
 
 # Emits a compile_commands.json so clangd resolves includes correctly
 # from any subdirectory (clangd's fallback cwd is per-file, which breaks

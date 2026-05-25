@@ -1,8 +1,22 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <signal.h>
+#include <unistd.h>
 
 #include "src/context.h"
+#include "src/http.h"
 #include "src/smtp.h"
+
+static pid_t smtp_pid = 0;
+
+static void stop_children(int signal_number)
+{
+    (void)signal_number;
+    if (smtp_pid > 0) {
+        kill(smtp_pid, SIGTERM);
+    }
+    _exit(0);
+}
 
 int main(int argc, char** argv)
 {
@@ -27,5 +41,18 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    return sm_smtp_serve(&ctx);
+    signal(SIGTERM, stop_children);
+    signal(SIGINT, stop_children);
+
+    smtp_pid = fork();
+    if (smtp_pid < 0) {
+        perror("fork");
+        free(arena_buffer);
+        return 1;
+    }
+    if (smtp_pid == 0) {
+        return sm_smtp_serve(&ctx);
+    }
+
+    return sm_http_serve(&ctx);
 }

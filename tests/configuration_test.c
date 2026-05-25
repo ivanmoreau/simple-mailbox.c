@@ -64,6 +64,8 @@ test("defaults are usable without a file", {
     expect_to(strcmp(configuration.storage_path, "./inbox") == 0, "default storage path");
     expect_to(strcmp(configuration.listen_host, "0.0.0.0") == 0, "default listen host");
     expect(configuration.listen_port, 2525, "default listen port");
+    expect_to(strcmp(configuration.http_listen_host, "127.0.0.1") == 0, "default http listen host");
+    expect(configuration.http_listen_port, 8080, "default http listen port");
     expect_to(!sm_configuration_has_tls(&configuration), "tls disabled by default");
 })
 
@@ -79,6 +81,8 @@ test("loads values from json", {
         "\"storage_path\":\"/tmp/mail\","
         "\"listen_host\":\"127.0.0.1\","
         "\"listen_port\":2526,"
+        "\"http_listen_host\":\"127.0.0.1\","
+        "\"http_listen_port\":8081,"
         "\"tls_certificate_path\":\"cert.der\","
         "\"tls_private_key_path\":\"key.der\""
         "}");
@@ -88,6 +92,8 @@ test("loads values from json", {
     expect_to(strcmp(configuration.storage_path, "/tmp/mail") == 0, "configured storage");
     expect_to(strcmp(configuration.listen_host, "127.0.0.1") == 0, "configured host");
     expect(configuration.listen_port, 2526, "configured port");
+    expect_to(strcmp(configuration.http_listen_host, "127.0.0.1") == 0, "configured http host");
+    expect(configuration.http_listen_port, 8081, "configured http port");
     expect_to(sm_configuration_has_tls(&configuration), "tls enabled when cert and key are present");
 
     unlink(path);
