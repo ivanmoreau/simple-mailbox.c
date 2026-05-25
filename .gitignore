@@ -1,6 +1,7 @@
 # Build outputs
 simple-mailbox
 simple-mailbox-*
+tests/test_runner
 *.o
 *.a
 *.so
@@ -26,3 +27,4 @@ zig-out/
 .vscode/
 
 .cache/
+inbox/

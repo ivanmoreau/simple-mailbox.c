@@ -1,0 +1,8 @@
+{
+  "base_domain": "example.com",
+  "storage_path": "./inbox",
+  "listen_host": "0.0.0.0",
+  "listen_port": 2525,
+  "tls_certificate_path": "resources/test-cert.der",
+  "tls_private_key_path": "resources/test-key.der"
+}
