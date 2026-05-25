@@ -1,0 +1,7 @@
+CompileFlags:
+  Add:
+    - -I${workspaceFolder}/vendor
+    - -I${workspaceFolder}/vendor/bearssl/inc
+    - -std=c11
+    - -Wall
+    - -Wextra

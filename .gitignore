@@ -1,0 +1,23 @@
+# Build outputs
+simple-mailbox
+simple-mailbox-*
+*.o
+*.a
+*.so
+*.dylib
+*.dSYM/
+
+# BearSSL build dirs (created by submake, per-target)
+vendor/bearssl/build/
+vendor/bearssl/build-*/
+
+# Zig caches
+.zig-cache/
+zig-out/
+
+# Editor / OS noise
+.DS_Store
+*.swp
+*.swo
+.idea/
+.vscode/
