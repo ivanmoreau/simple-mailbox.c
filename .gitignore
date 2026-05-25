@@ -7,6 +7,9 @@ simple-mailbox-*
 *.dylib
 *.dSYM/
 
+# Generated for clangd LSP
+compile_commands.json
+
 # BearSSL build dirs (created by submake, per-target)
 vendor/bearssl/build/
 vendor/bearssl/build-*/
@@ -21,3 +24,5 @@ zig-out/
 *.swo
 .idea/
 .vscode/
+
+.cache/
