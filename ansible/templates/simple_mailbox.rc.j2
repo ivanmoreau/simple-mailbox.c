@@ -1,0 +1,30 @@
+#!/bin/sh
+
+# PROVIDE: simple_mailbox
+# REQUIRE: NETWORKING tailscaled
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name="simple_mailbox"
+rcvar="simple_mailbox_enable"
+
+load_rc_config "$name"
+
+: ${simple_mailbox_enable:="NO"}
+: ${simple_mailbox_user:="{{ simple_mailbox_user }}"}
+: ${simple_mailbox_config:="{{ simple_mailbox_config_dir }}/configuration.json"}
+: ${simple_mailbox_program:="{{ simple_mailbox_install_path }}"}
+: ${simple_mailbox_log:="{{ simple_mailbox_log_path }}"}
+
+pidfile="{{ simple_mailbox_pid_path }}"
+command="/usr/sbin/daemon"
+command_args="${simple_mailbox_program} ${simple_mailbox_config}"
+start_cmd="${name}_start"
+
+simple_mailbox_start()
+{
+    /usr/sbin/daemon -p "${pidfile}" -u "${simple_mailbox_user}" -o "${simple_mailbox_log}" -- "${simple_mailbox_program}" "${simple_mailbox_config}"
+}
+
+run_rc_command "$1"

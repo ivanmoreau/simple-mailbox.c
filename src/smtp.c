@@ -547,6 +547,10 @@ static int open_server_socket(const sm_configuration* configuration)
         }
 
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+        if (item->ai_family == AF_INET6) {
+            int no = 0;
+            setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &no, sizeof(no));
+        }
         if (bind(fd, item->ai_addr, item->ai_addrlen) == 0 && listen(fd, 16) == 0) {
             break;
         }

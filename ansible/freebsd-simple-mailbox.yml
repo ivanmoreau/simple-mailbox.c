@@ -1,0 +1,257 @@
+---
+- name: Deploy simple-mailbox on FreeBSD
+  hosts: simple_mailbox
+  become: true
+  gather_facts: true
+
+  vars:
+    simple_mailbox_binary: "{{ playbook_dir }}/../simple-mailbox-x86_64-freebsd"
+    simple_mailbox_install_path: /usr/local/sbin/simple-mailbox
+    simple_mailbox_config_dir: /usr/local/etc/simple-mailbox
+    simple_mailbox_storage_path: /var/db/simple-mailbox/inbox
+    simple_mailbox_log_path: /var/log/simple-mailbox.log
+    simple_mailbox_pid_path: /var/run/simple-mailbox.pid
+
+    simple_mailbox_smtp_listen_host: "::"
+    simple_mailbox_smtp_port: 25
+    simple_mailbox_http_port: 80
+
+    simple_mailbox_cert_days: 3650
+    simple_mailbox_cert_common_name: "{{ simple_mailbox_base_domain }}"
+    simple_mailbox_cert_pem: "{{ simple_mailbox_config_dir }}/tls-cert.pem"
+    simple_mailbox_key_pem: "{{ simple_mailbox_config_dir }}/tls-key.pem"
+    simple_mailbox_cert_der: "{{ simple_mailbox_config_dir }}/tls-cert.der"
+    simple_mailbox_key_der: "{{ simple_mailbox_config_dir }}/tls-key.der"
+
+    simple_mailbox_user: root
+    simple_mailbox_group: wheel
+
+    simple_mailbox_tailscale_interface: ""
+    simple_mailbox_tailscale_udp_port: 41641
+    simple_mailbox_pf_conf_path: /etc/pf.conf
+
+    simple_mailbox_manage_pf: true
+
+  pre_tasks:
+    - name: Require FreeBSD
+      ansible.builtin.assert:
+        that:
+          - ansible_facts["system"] == "FreeBSD"
+        fail_msg: "This playbook is FreeBSD-only."
+
+    - name: Read Tailscale IPv4
+      ansible.builtin.command: tailscale ip -4
+      changed_when: false
+      register: simple_mailbox_tailscale_ip_command
+
+    - name: Require a Tailscale IPv4
+      ansible.builtin.assert:
+        that:
+          - simple_mailbox_tailscale_ip_command.stdout_lines | length > 0
+        fail_msg: "tailscale ip -4 returned no address; run tailscale up first."
+
+    - name: Set HTTP bind address to Tailscale IPv4
+      ansible.builtin.set_fact:
+        simple_mailbox_http_listen_host: "{{ simple_mailbox_tailscale_ip_command.stdout_lines[0] }}"
+
+    - name: Detect Tailscale interface for pf
+      ansible.builtin.shell: "ifconfig -l | tr ' ' '\\n' | grep -E '^(tailscale|tun)[0-9]+$' | head -n 1"
+      changed_when: false
+      register: simple_mailbox_tailscale_interface_command
+      when: simple_mailbox_tailscale_interface | length == 0
+
+    - name: Set detected Tailscale interface
+      ansible.builtin.set_fact:
+        simple_mailbox_tailscale_interface: "{{ simple_mailbox_tailscale_interface_command.stdout }}"
+      when: simple_mailbox_tailscale_interface | length == 0
+
+    - name: Require a Tailscale interface
+      ansible.builtin.assert:
+        that:
+          - simple_mailbox_tailscale_interface | length > 0
+        fail_msg: "Could not detect a Tailscale interface; set simple_mailbox_tailscale_interface explicitly."
+
+  tasks:
+    - name: Create config directory
+      ansible.builtin.file:
+        path: "{{ simple_mailbox_config_dir }}"
+        state: directory
+        owner: root
+        group: wheel
+        mode: "0755"
+
+    - name: Create storage directory
+      ansible.builtin.file:
+        path: "{{ simple_mailbox_storage_path }}"
+        state: directory
+        owner: "{{ simple_mailbox_user }}"
+        group: "{{ simple_mailbox_group }}"
+        mode: "0750"
+
+    - name: Install simple-mailbox binary
+      ansible.builtin.copy:
+        src: "{{ simple_mailbox_binary }}"
+        dest: "{{ simple_mailbox_install_path }}"
+        owner: root
+        group: wheel
+        mode: "0755"
+      notify: Restart simple-mailbox
+
+    - name: Check generated TLS key
+      ansible.builtin.stat:
+        path: "{{ simple_mailbox_key_der }}"
+      register: simple_mailbox_key_der_stat
+
+    - name: Read existing TLS certificate subject
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - x509
+          - -in
+          - "{{ simple_mailbox_cert_pem }}"
+          - -noout
+          - -subject
+      register: simple_mailbox_cert_subject
+      changed_when: false
+      failed_when: false
+      when: simple_mailbox_key_der_stat.stat.exists
+
+    - name: Decide whether TLS material needs regeneration
+      ansible.builtin.set_fact:
+        simple_mailbox_regenerate_tls: >-
+          {{
+            not simple_mailbox_key_der_stat.stat.exists
+            or simple_mailbox_cert_subject.rc | default(1) != 0
+            or ('CN = ' + simple_mailbox_cert_common_name) not in (simple_mailbox_cert_subject.stdout | default(''))
+          }}
+
+    - name: Generate TLS PEM key and certificate
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - req
+          - -x509
+          - -newkey
+          - rsa:2048
+          - -sha256
+          - -days
+          - "{{ simple_mailbox_cert_days | string }}"
+          - -nodes
+          - -subj
+          - "/CN={{ simple_mailbox_cert_common_name }}"
+          - -keyout
+          - "{{ simple_mailbox_key_pem }}"
+          - -out
+          - "{{ simple_mailbox_cert_pem }}"
+      when: simple_mailbox_regenerate_tls
+      notify: Restart simple-mailbox
+
+    - name: Convert TLS certificate to DER
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - x509
+          - -in
+          - "{{ simple_mailbox_cert_pem }}"
+          - -outform
+          - DER
+          - -out
+          - "{{ simple_mailbox_cert_der }}"
+      when: simple_mailbox_regenerate_tls
+      notify: Restart simple-mailbox
+
+    - name: Convert TLS key to unencrypted PKCS8 DER
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - pkcs8
+          - -topk8
+          - -nocrypt
+          - -in
+          - "{{ simple_mailbox_key_pem }}"
+          - -outform
+          - DER
+          - -out
+          - "{{ simple_mailbox_key_der }}"
+      when: simple_mailbox_regenerate_tls
+      notify: Restart simple-mailbox
+
+    - name: Restrict TLS private key files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        owner: root
+        group: wheel
+        mode: "0600"
+      loop:
+        - "{{ simple_mailbox_key_pem }}"
+        - "{{ simple_mailbox_key_der }}"
+
+    - name: Install simple-mailbox configuration
+      ansible.builtin.template:
+        src: simple-mailbox.json.j2
+        dest: "{{ simple_mailbox_config_dir }}/configuration.json"
+        owner: root
+        group: wheel
+        mode: "0644"
+      notify: Restart simple-mailbox
+
+    - name: Create log file
+      ansible.builtin.file:
+        path: "{{ simple_mailbox_log_path }}"
+        state: touch
+        owner: "{{ simple_mailbox_user }}"
+        group: "{{ simple_mailbox_group }}"
+        mode: "0640"
+
+    - name: Install rc.d service
+      ansible.builtin.template:
+        src: simple_mailbox.rc.j2
+        dest: /usr/local/etc/rc.d/simple_mailbox
+        owner: root
+        group: wheel
+        mode: "0555"
+      notify: Restart simple-mailbox
+
+    - name: Enable simple-mailbox
+      ansible.builtin.command: sysrc simple_mailbox_enable=YES
+      changed_when: "'simple_mailbox_enable: YES -> YES' not in simple_mailbox_enable.stdout"
+      register: simple_mailbox_enable
+
+    - name: Install pf policy
+      ansible.builtin.template:
+        src: pf-simple-mailbox.conf.j2
+        dest: "{{ simple_mailbox_pf_conf_path }}"
+        owner: root
+        group: wheel
+        mode: "0600"
+        validate: "pfctl -nf %s"
+      notify: Reload pf
+      when: simple_mailbox_manage_pf
+
+    - name: Enable pf
+      ansible.builtin.command: sysrc pf_enable=YES
+      changed_when: "'pf_enable: YES -> YES' not in pf_enable.stdout"
+      register: pf_enable
+      when: simple_mailbox_manage_pf
+
+    - name: Start pf
+      ansible.builtin.service:
+        name: pf
+        state: started
+      when: simple_mailbox_manage_pf
+
+    - name: Start simple-mailbox
+      ansible.builtin.service:
+        name: simple_mailbox
+        state: started
+
+  handlers:
+    - name: Reload pf
+      ansible.builtin.service:
+        name: pf
+        state: reloaded
+
+    - name: Restart simple-mailbox
+      ansible.builtin.service:
+        name: simple_mailbox
+        state: restarted

@@ -1,0 +1,35 @@
+tailscale_if = "{{ simple_mailbox_tailscale_interface }}"
+smtp_port = "{{ simple_mailbox_smtp_port }}"
+tailscale_udp_port = "{{ simple_mailbox_tailscale_udp_port }}"
+
+set block-policy drop
+set skip on { lo0 $tailscale_if }
+
+scrub in all
+
+# Outbound: deny mail-submission ports so this host can never be a relay.
+block return out quick proto tcp to port { 25 465 587 2525 }
+
+# Outbound: allow everything else, per protocol, so `flags S/SA` only
+# applies to TCP and ICMP/UDP aren't silently excluded.
+pass out quick proto tcp all flags S/SA keep state
+pass out quick proto udp all keep state
+pass out quick inet proto icmp all keep state
+pass out quick inet6 proto ipv6-icmp all keep state
+
+# Inbound: default deny on the public interface.
+block in all
+
+# ICMPv6 is required for IPv6 to function — Neighbor Discovery, Router
+# Advertisements, PMTUD, etc. Blocking these silently breaks IPv6 upstream
+# (and on an IPv6-only host, that means losing all internet connectivity).
+pass in quick inet6 proto ipv6-icmp
+
+# ICMP echo for reachability checks over IPv4 (no-op on v6-only hosts).
+pass in quick inet proto icmp icmp-type { echoreq unreach timex }
+
+# Tailscale WireGuard direct path.
+pass in quick proto udp to port $tailscale_udp_port keep state
+
+# Public SMTP receive.
+pass in quick proto tcp to port $smtp_port flags S/SA keep state
