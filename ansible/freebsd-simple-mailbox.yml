@@ -217,6 +217,11 @@
       changed_when: "'simple_mailbox_enable: YES -> YES' not in simple_mailbox_enable.stdout"
       register: simple_mailbox_enable
 
+    - name: Ensure pf kernel module is loaded
+      ansible.builtin.shell: kldstat -q -m pf || kldload pf
+      changed_when: false
+      when: simple_mailbox_manage_pf
+
     - name: Install pf policy
       ansible.builtin.template:
         src: pf-simple-mailbox.conf.j2

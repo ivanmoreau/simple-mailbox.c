@@ -5,6 +5,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <netdb.h>
+#include <netinet/in.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -116,6 +117,9 @@ static int socket_read(void* ctx, unsigned char* buffer, size_t size)
             if (errno == EINTR) {
                 continue;
             }
+            return -1;
+        }
+        if (got == 0) {
             return -1;
         }
         return (int)got;
