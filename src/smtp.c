@@ -31,6 +31,8 @@ typedef struct {
     br_skey_decoder_context tls_key;
     br_x509_certificate tls_chain[1];
     unsigned char tls_buffer[BR_SSL_BUFSIZE_BIDI];
+    unsigned char* tls_cert_data;
+    unsigned char* tls_key_data;
     sm_mailbox_direction recipients[SM_SMTP_RECIPIENT_MAX];
     size_t recipient_count;
 } sm_smtp_session;
@@ -63,6 +65,7 @@ static bool read_file_into_arena(sm_context* ctx, const char* path, unsigned cha
         return false;
     }
     if (fread(data, 1, (size_t)length, file) != (size_t)length) {
+        sm_free(ctx->arena, data);
         fclose(file);
         return false;
     }
@@ -91,6 +94,7 @@ static bool load_tls_assets(sm_smtp_session* session)
     }
     if (!read_file_into_arena(session->ctx,
             session->ctx->configuration.tls_private_key_path, &key_data, &key_size)) {
+        sm_free(session->ctx->arena, cert_data);
         return false;
     }
 
@@ -99,12 +103,30 @@ static bool load_tls_assets(sm_smtp_session* session)
     error = br_skey_decoder_last_error(&session->tls_key);
     if (error != 0 || br_skey_decoder_key_type(&session->tls_key) != BR_KEYTYPE_RSA) {
         fprintf(stderr, "TLS private key decode failed: %d\n", error);
+        sm_free(session->ctx->arena, key_data);
+        sm_free(session->ctx->arena, cert_data);
         return false;
     }
 
+    session->tls_cert_data = cert_data;
+    session->tls_key_data = key_data;
     session->tls_chain[0].data = cert_data;
     session->tls_chain[0].data_len = cert_size;
     return true;
+}
+
+static void release_tls_assets(sm_smtp_session* session)
+{
+    if (session->tls_key_data) {
+        sm_free(session->ctx->arena, session->tls_key_data);
+        session->tls_key_data = NULL;
+    }
+    if (session->tls_cert_data) {
+        sm_free(session->ctx->arena, session->tls_cert_data);
+        session->tls_cert_data = NULL;
+    }
+    session->tls_chain[0].data = NULL;
+    session->tls_chain[0].data_len = 0;
 }
 
 static int socket_read(void* ctx, unsigned char* buffer, size_t size)
@@ -417,18 +439,20 @@ static int handle_starttls(sm_smtp_session* session)
     return 0;
 }
 
-static int handle_session(sm_context* ctx, int fd)
+int sm_smtp_handle_session(sm_context* ctx, int fd)
 {
     char line[SM_SMTP_LINE_MAX];
     sm_smtp_session session;
     ssize_t length;
+    int result;
 
     memset(&session, 0, sizeof(session));
     session.ctx = ctx;
     session.fd = fd;
 
     if (send_line(&session, "220 simple-mailbox ESMTP ready") != 0) {
-        return -1;
+        result = -1;
+        goto done;
     }
 
     while ((length = read_line(&session, line, sizeof(line))) >= 0) {
@@ -442,85 +466,104 @@ static int handle_session(sm_context* ctx, int fd)
 
         if (strcasecmp(line, "EHLO") == 0) {
             if (handle_ehlo(&session, args) != 0) {
-                return -1;
+                result = -1;
+                goto done;
             }
         } else if (strcasecmp(line, "HELO") == 0) {
             session.greeted = true;
             if (send_line(&session, "250 simple-mailbox") != 0) {
-                return -1;
+                result = -1;
+                goto done;
             }
         } else if (strcasecmp(line, "STARTTLS") == 0) {
             if (handle_starttls(&session) != 0) {
-                return -1;
+                result = -1;
+                goto done;
             }
         } else if (strcasecmp(line, "NOOP") == 0) {
             if (send_line(&session, "250 OK") != 0) {
-                return -1;
+                result = -1;
+                goto done;
             }
         } else if (strcasecmp(line, "RSET") == 0) {
             session.mail_from_seen = false;
             session.recipient_count = 0;
             if (send_line(&session, "250 OK") != 0) {
-                return -1;
+                result = -1;
+                goto done;
             }
         } else if (strcasecmp(line, "QUIT") == 0) {
             send_line(&session, "221 Bye");
-            return 0;
+            result = 0;
+            goto done;
         } else if (strcasecmp(line, "MAIL") == 0) {
             if (!session.greeted) {
                 if (send_line(&session, "503 Send EHLO or HELO first") != 0) {
-                    return -1;
+                    result = -1;
+                    goto done;
                 }
                 continue;
             }
             if (!starts_with_case(args, "FROM:")) {
                 if (send_line(&session, "501 Expected MAIL FROM") != 0) {
-                    return -1;
+                    result = -1;
+                    goto done;
                 }
                 continue;
             }
             session.mail_from_seen = true;
             session.recipient_count = 0;
             if (send_line(&session, "250 Sender OK") != 0) {
-                return -1;
+                result = -1;
+                goto done;
             }
         } else if (strcasecmp(line, "RCPT") == 0) {
             char rcpt_line[SM_SMTP_LINE_MAX];
             if (!session.mail_from_seen) {
                 if (send_line(&session, "503 Need MAIL FROM before RCPT TO") != 0) {
-                    return -1;
+                    result = -1;
+                    goto done;
                 }
                 continue;
             }
             if (session.recipient_count >= SM_SMTP_RECIPIENT_MAX) {
                 if (send_line(&session, "452 Too many recipients") != 0) {
-                    return -1;
+                    result = -1;
+                    goto done;
                 }
                 continue;
             }
             snprintf(rcpt_line, sizeof(rcpt_line), "RCPT %s", args);
             if (!parse_recipient_command(&ctx->configuration, rcpt_line, &session.recipients[session.recipient_count])) {
                 if (send_line(&session, "550 Recipient rejected") != 0) {
-                    return -1;
+                    result = -1;
+                    goto done;
                 }
                 continue;
             }
             session.recipient_count++;
             if (send_line(&session, "250 Recipient OK") != 0) {
-                return -1;
+                result = -1;
+                goto done;
             }
         } else if (strcasecmp(line, "DATA") == 0) {
             if (receive_data(&session) != 0) {
-                return -1;
+                result = -1;
+                goto done;
             }
         } else {
             if (send_line(&session, "502 Command not implemented") != 0) {
-                return -1;
+                result = -1;
+                goto done;
             }
         }
     }
 
-    return length == -2 ? 0 : -1;
+    result = length == -2 ? 0 : -1;
+
+done:
+    release_tls_assets(&session);
+    return result;
 }
 
 static int open_server_socket(const sm_configuration* configuration)
@@ -594,7 +637,7 @@ int sm_smtp_serve(sm_context* ctx)
             return 1;
         }
 
-        handle_session(ctx, client_fd);
+        sm_smtp_handle_session(ctx, client_fd);
         close(client_fd);
     }
 }

@@ -22,3 +22,8 @@ void sm_free(sm_arena* arena, void* ptr)
 {
     buddy_free((struct buddy*)arena, ptr);
 }
+
+size_t sm_arena_free_size(sm_arena* arena)
+{
+    return buddy_arena_free_size((struct buddy*)arena);
+}
